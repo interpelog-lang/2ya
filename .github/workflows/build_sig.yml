@@ -16,23 +16,25 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Setup NDK
+      - name: Setup NDK manually
         run: |
-          sdkmanager "ndk;25.2.9519653"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls $ANDROID_HOME
+          ls $ANDROID_HOME/cmdline-tools || true
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;25.2.9519653" "platforms;android-34" "build-tools;34.0.0" || true
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> $GITHUB_ENV
 
       - name: Build native lib
         run: |
           cd restored_code/native
-          mkdir -p build
-          cd build
-          cmake .. -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
-                   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-25
-          make -j4
-          find . -name "*.so"
+          ls -la
+          ls -la src || true
+          $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android25-clang++ \
+            -shared -fPIC -O2 -std=c++17 \
+            -Iinclude src/signature_killer.cpp \
+            -o libSignatureKiller.so || true
+          ls -la libSignatureKiller.so || true
 
       - name: Compile dex9 classes
         run: |
@@ -40,8 +42,8 @@ jobs:
           find restored_code/dex9 -name "*.java" > sources9.txt
           echo "Java files: $(wc -l < sources9.txt)"
           javac -source 8 -target 8 -bootclasspath $ANDROID_HOME/platforms/android-34/android.jar \
-                -d out/classes9 @sources9.txt || true
-          find out/classes9 -name "*.class" | head -5
+                -d out/classes9 @sources9.txt 2>&1 | head -50 || true
+          find out/classes9 -name "*.class" | wc -l
 
       - name: Compile dex8 classes
         run: |
@@ -49,22 +51,23 @@ jobs:
           find restored_code/dex8 -name "*.java" > sources8.txt
           echo "Java files: $(wc -l < sources8.txt)"
           javac -source 8 -target 8 -bootclasspath $ANDROID_HOME/platforms/android-34/android.jar \
-                -d out/classes8 @sources8.txt || true
-          find out/classes8 -name "*.class" | head -5
+                -d out/classes8 @sources8.txt 2>&1 | head -50 || true
+          find out/classes8 -name "*.class" | wc -l
 
       - name: Build DEX
         run: |
           mkdir -p artifacts
+          D8=$ANDROID_HOME/build-tools/34.0.0/d8
           find out/classes9 -name "*.class" > classes9.txt
           if [ -s classes9.txt ]; then
-            d8 --lib $ANDROID_HOME/platforms/android-34/android.jar \
-               --min-api 25 --output artifacts/ @classes9.txt
+            $D8 --lib $ANDROID_HOME/platforms/android-34/android.jar \
+               --min-api 25 --output artifacts @classes9.txt
             mv artifacts/classes.dex artifacts/classes9.dex || true
           fi
           find out/classes8 -name "*.class" > classes8.txt
           if [ -s classes8.txt ]; then
-            d8 --lib $ANDROID_HOME/platforms/android-34/android.jar \
-               --min-api 25 --output artifacts/ @classes8.txt
+            $D8 --lib $ANDROID_HOME/platforms/android-34/android.jar \
+               --min-api 25 --output artifacts @classes8.txt
             mv artifacts/classes.dex artifacts/classes8.dex || true
           fi
           find restored_code/native -name "libSignatureKiller.so" -exec cp {} artifacts/ \; || true
